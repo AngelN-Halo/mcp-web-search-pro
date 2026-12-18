@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import httpx
+import providers as pv
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool, ToolAnnotations
@@ -1204,17 +1205,26 @@ def _merge_property_candidates(candidates: list[dict[str, Any]]) -> list[dict[st
     return list(merged.values())
 
 
+def _defaults():
+    return {'exa': EXA_API_KEY, 'tavily': TAVILY_API_KEY, 'default': PROPERTY_SEARCH_PROVIDER}
+
+
+def _credentials():
+    return pv.current.get() or _defaults()
+
+
 def _configured_property_provider(requested: str) -> str:
     provider = requested.lower().strip()
     if provider not in {"auto", "exa", "tavily", "searxng"}:
         raise ValueError("provider must be one of: auto, exa, tavily, searxng")
     if provider != "auto":
         return provider
-    if EXA_API_KEY and TAVILY_API_KEY:
+    exa, tavily = _credentials()['exa'], _credentials()['tavily']
+    if exa and tavily:
         return "balanced"
-    if EXA_API_KEY:
+    if exa:
         return "exa"
-    if TAVILY_API_KEY:
+    if tavily:
         return "tavily"
     return "searxng"
 
@@ -1282,8 +1292,10 @@ def _provider_result(
 
 
 async def _retrieve_property_exa(query: str, domains: list[str], max_results: int) -> list[dict[str, Any]]:
-    if not EXA_API_KEY:
+    key = _credentials()['exa']
+    if not key:
         raise RuntimeError("EXA_API_KEY is not configured")
+    pv.reserve('exa')
     payload = {
         "query": query,
         "type": "auto",
@@ -1300,7 +1312,7 @@ async def _retrieve_property_exa(query: str, domains: list[str], max_results: in
     async with httpx.AsyncClient(timeout=PROPERTY_PROVIDER_TIMEOUT, trust_env=False) as client:
         response = await client.post(
             "https://api.exa.ai/search",
-            headers={"x-api-key": EXA_API_KEY, "Content-Type": "application/json"},
+            headers={"x-api-key": key, "Content-Type": "application/json"},
             json=payload,
         )
         response.raise_for_status()
@@ -1326,8 +1338,10 @@ async def _retrieve_property_exa(query: str, domains: list[str], max_results: in
 
 
 async def _retrieve_property_tavily(query: str, domains: list[str], max_results: int) -> list[dict[str, Any]]:
-    if not TAVILY_API_KEY:
+    key = _credentials()['tavily']
+    if not key:
         raise RuntimeError("TAVILY_API_KEY is not configured")
+    pv.reserve('tavily')
     payload = {
         "query": query,
         "search_depth": "advanced",
@@ -1343,7 +1357,7 @@ async def _retrieve_property_tavily(query: str, domains: list[str], max_results:
     async with httpx.AsyncClient(timeout=PROPERTY_PROVIDER_TIMEOUT, trust_env=False) as client:
         response = await client.post(
             "https://api.tavily.com/search",
-            headers={"Authorization": f"Bearer {TAVILY_API_KEY}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json=payload,
         )
         response.raise_for_status()
@@ -1428,7 +1442,7 @@ async def _handle_property_search(args: dict[str, Any]) -> list[TextContent]:
     source_names = [value for value in source_names if value in PROPERTY_SOURCES]
     if not source_names:
         raise ValueError(f"sources must contain at least one of: {', '.join(PROPERTY_SOURCES)}")
-    provider_requested = str(args.get("provider", PROPERTY_SEARCH_PROVIDER)).lower()
+    provider_requested = str(args.get('provider', _credentials()['default'])).strip().lower()
 
     queries = _property_search_queries(
         location,
@@ -1453,6 +1467,7 @@ async def _handle_property_search(args: dict[str, Any]) -> list[TextContent]:
             "strict_location": strict_location,
             "include_pending": include_pending,
             "provider_requested": provider_requested,
+            "partition": pv.partition(_credentials()),
             "query": discovery_query,
             "queries": queries,
             "domains": domains,
@@ -2056,9 +2071,8 @@ async def list_tools() -> list[Tool]:
                     "provider": {
                         "type": "string",
                         "enum": ["auto", "exa", "tavily", "searxng"],
-                        "default": "auto",
                         "description": (
-                            "Discovery index. auto balances Exa and Tavily when both are configured, then uses the other and SearXNG as fallbacks."
+                            "Omit to use the server preference. Explicit auto balances Exa and Tavily when configured, then falls back to SearXNG."
                         ),
                     },
                     "strict_location": {
@@ -2278,7 +2292,19 @@ async def list_tools() -> list[Tool]:
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     try:
         if name == "property_search":
-            return await _handle_property_search(arguments)
+            try:
+                request = server.request_context.request
+            except LookupError:
+                request = None
+            try:
+                state = pv.resolve(request.headers if request is not None else {}, _defaults())
+            except Exception:
+                return _json_content({'error':'Provider settings unavailable or client headers rejected.'})
+            token = pv.current.set(state)
+            try:
+                return await _handle_property_search(arguments)
+            finally:
+                pv.current.reset(token)
         if name == "web_search":
             return await _handle_search(arguments)
         if name == "web_extract":
@@ -2326,12 +2352,15 @@ class McpApp:
             return
         method = scope["method"]
         path = scope.get("path", "")
+        if path == '/admin' or path.startswith('/admin/'):
+            await pv.admin(scope, receive, send, _defaults())
+            return
         cors_headers = []
         if MCP_CORS_ORIGIN:
             cors_headers = [
                 (b"access-control-allow-origin", MCP_CORS_ORIGIN.encode()),
                 (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
-                (b"access-control-allow-headers", b"authorization, content-type, mcp-protocol-version, mcp-session-id, x-api-key"),
+                (b"access-control-allow-headers", b"authorization, content-type, mcp-protocol-version, mcp-session-id, x-api-key, x-exa-api-key, x-tavily-api-key"),
             ]
         if method == "OPTIONS":
             await send({"type": "http.response.start", "status": 204, "headers": cors_headers})

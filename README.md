@@ -44,6 +44,15 @@ docker compose run --rm --no-deps -T search python - < tests/browser_smoke.py
 
 Some host security policies can still prevent Chromium from starting its sandbox. In that case use `web_fetch` or leave `render_js` off. For rendering, run the service as an unprivileged user in a sandbox-compatible environment. The server deliberately does not fall back to an unsandboxed browser.
 
+## Manage provider keys without editing configuration files
+
+Open `http://127.0.0.1:8083/admin` in a browser on the Docker host or through an SSH tunnel. Use **ADMIN_TOKEN**, not the MCP client token. The initializer generates both credentials separately. Read only the relevant field locally with `grep '^ADMIN_TOKEN=' .env`. Never paste a token into a prompt. For an existing V2 installation without admin settings, back up `.env`, run `python3 init_config.py --upgrade` once, then `docker compose up -d --build`. Without both admin and vault settings, the admin page is unavailable and existing environment keys still work.
+
+- **Save key** replaces the encrypted override immediately. **Clear saved key** restores the environment fallback. Existing keys are never sent back to the browser. **Test** checks an entered or active key against the provider with one small search, which may cost credits; it does not save the key.
+- The default and the per-provider daily request ceiling apply to property searches. Tests and failed attempts count. The ceiling is shared across clients, including their own keys. It is not a dollar or credit budget. Explicit tool provider selections override the default. With no usable paid result, property search falls back to SearXNG.
+- Clients may optionally send `X-Exa-API-Key` and `X-Tavily-API-Key` alongside MCP authorization. Each provider independently uses the **request header → saved key → environment** order. A missing header can still use a server-paid key. Disable client keys in the UI to reject overrides. Client values are request-scoped, not stored; cache partitions use process-local keyed hashes. These headers do not change `web_search`.
+- Saved keys are encrypted with Fernet in the `settings` volume. Back up that volume and the separate `VAULT_KEY` in `.env` securely. Losing the vault key makes saved credentials unreadable. Keep the admin token and vault key out of MCP clients. Protect all remote traffic with TLS or a tunnel and redact headers and request bodies in any proxy logs. Anyone holding the MCP token can use shared paid providers.
+
 ## Configuration and data flow
 
 Edit the generated `.env`, then run `docker compose up -d`. See `.env.example` for blank fields.

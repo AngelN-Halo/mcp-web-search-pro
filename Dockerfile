@@ -15,7 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && chown -R app:app /home/app /app \
     && chmod -R a+rX /ms-playwright
 
-COPY --chown=app:app server.py .
+RUN mkdir -p /home/app/settings && chown app:app /home/app/settings && chmod 700 /home/app/settings
+COPY --chown=app:app server.py providers.py admin.html ./
+COPY --chown=app:app tests/test_providers.py ./tests/test_providers.py
 COPY --chown=app:app tests/test_server.py ./tests/test_server.py
 
 USER app

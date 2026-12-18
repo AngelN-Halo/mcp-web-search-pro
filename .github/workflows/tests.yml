@@ -25,3 +25,9 @@ jobs:
       - run: python3 init_config.py
       - run: docker compose build search
       - run: docker compose run --rm --no-deps -T search python - < tests/browser_smoke.py
+      - name: Verify admin key controls with disposable credentials
+        run: |
+          docker compose up -d --no-deps --wait search
+          docker compose exec -T -e ADMIN_SMOKE=isolated search python - < tests/admin_smoke.py
+      - if: always()
+        run: docker compose down -v

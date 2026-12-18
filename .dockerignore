@@ -1,5 +1,8 @@
 *
 !server.py
+!providers.py
+!admin.html
+!tests/test_providers.py
 !requirements.txt
 !tests/
 !tests/test_server.py
