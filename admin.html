@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Providers · MCP Web Search Pro</title>
+  <style nonce="NONCE_VALUE">
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f5f6f3;
+      color: #192f32;
+      font:
+        16px/1.5 "Segoe UI",
+        Arial,
+        sans-serif;
+    }
+    header {
+      background: #112f32;
+      color: white;
+    }
+    main,
+    header div {
+      max-width: 810px;
+      margin: auto;
+      padding: 0 22px;
+    }
+    header div,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header div {
+      min-height: 66px;
+    }
+    header b {
+      letter-spacing: -0.3px;
+    }
+    header small {
+      color: #bccfc9;
+    }
+    svg {
+      color: #8be6bc;
+    }
+    main {
+      padding-block: 42px;
+    }
+    h1 {
+      font-size: clamp(28px, 5vw, 38px);
+      letter-spacing: -1px;
+      line-height: 1.15;
+      margin: 0 0 12px;
+    }
+    p,
+    small {
+      color: #506367;
+    }
+    p {
+      margin: 6px 0 16px;
+    }
+    small,
+    label {
+      font-size: 14px;
+    }
+    section,
+    form {
+      background: white;
+      border: 1px solid #d5dfda;
+      border-radius: 14px;
+      padding: 22px;
+      margin: 16px 0;
+    }
+    h2 {
+      font-size: 20px;
+      margin: 0;
+    }
+    label {
+      display: block;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      min-height: 44px;
+      border: 1px solid #adbfbc;
+      border-radius: 8px;
+      padding: 9px 13px;
+      background: white;
+      color: inherit;
+      max-width: 100%;
+    }
+    input[type="password"],
+    select {
+      width: 100%;
+    }
+    input[type="checkbox"] {
+      vertical-align: middle;
+      accent-color: #00674e;
+      min-height: 20px;
+      width: 18px;
+    }
+    button {
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    button:hover {
+      background: #edf3ef;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .primary {
+      background: #00654e;
+      color: #fff;
+      border-color: #00654e;
+    }
+    .primary:hover {
+      background: #004f40;
+    }
+    .right {
+      margin-left: auto;
+    }
+    .danger {
+      color: #962e28;
+    }
+    .tag {
+      font-size: 13px;
+      padding: 3px 10px;
+      background: #edf1ef;
+      border-radius: 7px;
+    }
+    .active {
+      background: #def5e9;
+      color: #0c553e;
+    }
+    .controls {
+      margin-top: 14px;
+    }
+    .wide {
+      flex: 1;
+      min-width: 160px;
+    }
+    #login {
+      max-width: 500px;
+      margin: 7vh auto;
+    }
+    #message {
+      position: sticky;
+      bottom: 12px;
+      z-index: 2;
+      background: #133b3e;
+      color: white;
+      border-radius: 9px;
+      padding: 12px 16px;
+      box-shadow: 0 4px 14px #102d331a;
+    }
+    #message:empty,
+    [hidden] {
+      display: none !important;
+    }
+    #message.error {
+      background: #852d28;
+    }
+    code {
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid #33a381;
+      outline-offset: 2px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+    #lock {
+      background: transparent;
+      color: white;
+    }
+    #lock:hover {
+      background: #235255;
+    }
+    @media (max-width: 540px) {
+      main {
+        padding: 25px 14px;
+      }
+      header small {
+        display: none;
+      }
+      section,
+      form {
+        padding: 16px;
+      }
+      .row {
+        gap: 8px;
+      }
+      .row > small {
+        width: 100%;
+      }
+      .controls button {
+        flex: auto;
+      }
+    }
+  </style>
+  <header>
+    <div>
+      <svg
+        width="26"
+        height="26"
+        viewBox="0 0 28 28"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.5"
+      >
+        <circle cx="11" cy="11" r="8" />
+        <path d="M17 17L25 25M6 11h10M11 6v10" /></svg
+      ><b>MCP Web Search Pro</b><small>Administration</small
+      ><button id="lock" class="right" hidden>Lock</button>
+    </div>
+  </header>
+  <main>
+    <form id="login">
+      <h1>Provider settings</h1>
+      <p>
+        Use your admin token to manage Exa and Tavily. Your MCP client token
+        won’t unlock this page.
+      </p>
+      <label for="token">Admin token</label
+      ><input id="token" type="password" autocomplete="off" required />
+      <div class="controls">
+        <button class="primary">Unlock settings</button>
+      </div>
+    </form>
+    <div id="panel" hidden>
+      <h1>Search providers</h1>
+      <p>
+        Exa and Tavily power property searches. General web searches use SearXNG
+        without a paid key.
+      </p>
+      <div id="providers"></div>
+      <form id="prefs">
+        <h2>Request settings</h2>
+        <p>Changes apply to new requests without a restart.</p>
+        <div class="row">
+          <div class="wide">
+            <label for="default">Property search default</label
+            ><select id="default">
+              <option value="auto">Automatic</option>
+              <option value="exa">Exa</option>
+              <option value="tavily">Tavily</option>
+              <option value="searxng">SearXNG</option>
+            </select>
+          </div>
+          <div class="wide">
+            <label for="limit">Daily calls per paid provider</label
+            ><input type="number" id="limit" min="0" max="1000000" required />
+          </div>
+        </div>
+        <p>
+          <small
+            >Automatic alternates configured providers before falling back to
+            SearXNG. Counts reset at midnight UTC and include tests and failed
+            attempts. Zero means unlimited. This is not a billing cap.</small
+          >
+        </p>
+        <label
+          ><input type="checkbox" id="allow" /> Allow client-provided
+          keys</label
+        ><small
+          >For each provider: request header → saved key → environment. Client
+          keys are never saved.</small
+        >
+        <div class="controls">
+          <button class="primary">Save settings</button>
+        </div>
+      </form>
+      <details>
+        <summary>Connect a client with its own keys</summary>
+        <p>
+          Set <code>X-Exa-API-Key</code> or <code>X-Tavily-API-Key</code> as
+          custom HTTP headers, alongside MCP authentication. Use HTTPS or a
+          local tunnel. Don’t put secrets in prompts.
+        </p>
+      </details>
+    </div>
+    <div id="message" role="status" aria-live="polite"></div>
+  </main>
+  <script nonce="NONCE_VALUE">
+    const $ = (id) => document.getElementById(id),
+      names = ["exa", "tavily"];
+    let token = "",
+      timer,
+      busy = false;
+    function say(text, error = false) {
+      $("message").textContent = text;
+      $("message").className = error ? "error" : "";
+    }
+    function lock() {
+      token = "";
+      document
+        .querySelectorAll("input[type=password]")
+        .forEach((el) => (el.value = ""));
+      location.reload();
+    }
+    $("lock").onclick = lock;
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) lock();
+    });
+    function refresh(state, preferences) {
+      $("login").hidden = true;
+      $("panel").hidden = false;
+      $("lock").hidden = false;
+      for (const name of names) {
+        const tag = $(name + "-source");
+        tag.textContent = state[name];
+        tag.className =
+          "tag" + (state[name] === "Not configured" ? "" : " active");
+        $(name + "-calls").textContent =
+          (state.calls[name] || 0) + " calls today";
+        $(name + "-clear").hidden = state[name] !== "Saved";
+      }
+      if (preferences) {
+        $("allow").checked = state.allow;
+        $("default").value = state.default;
+        $("limit").value = state.limit;
+      }
+    }
+    async function send(data) {
+      if (busy) return;
+      busy = true;
+      document.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      say(data?.action === "test" ? "Testing connection…" : "Loading…");
+      try {
+        const res = await fetch("/admin/api", {
+          method: data ? "POST" : "GET",
+          cache: "no-store",
+          redirect: "error",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+          },
+          body: data ? JSON.stringify(data) : undefined,
+        });
+        const state = await res.json();
+        if (!res.ok) throw Error(state.error || "Request failed.");
+        refresh(state, !data || data.action === "settings");
+        clearTimeout(timer);
+        timer = setTimeout(lock, 600000);
+        if (data?.action === "test") {
+          say(
+            state.verified
+              ? "Connection verified. Testing does not save a key."
+              : "Provider rejected the test. Check key and quota.",
+            !state.verified,
+          );
+        } else {
+          if (data?.provider) $(data.provider).value = "";
+          say(
+            !data
+              ? ""
+              : data.action === "clear"
+                ? "Saved key removed. Environment fallback still applies."
+                : "Saved. New requests use this configuration.",
+          );
+        }
+      } catch (err) {
+        say(err.message, true);
+      } finally {
+        busy = false;
+        document
+          .querySelectorAll("button")
+          .forEach((b) => (b.disabled = false));
+      }
+    }
+    $("login").onsubmit = (e) => {
+      e.preventDefault();
+      token = $("token").value.trim();
+      $("token").value = "";
+      send();
+    };
+    for (const name of names) {
+      const label = name === "exa" ? "Exa" : "Tavily",
+        box = document.createElement("section");
+      box.innerHTML = `<div class="row"><h2>${label}</h2><span class="tag" id="${name}-source"></span><small class="right" id="${name}-calls"></small></div><p></p><label for="${name}">${label} API key</label><input id="${name}" type="password" autocomplete="off" maxlength="512" placeholder="Enter a new key or leave unchanged"><div class="row controls"><button class="primary" id="${name}-save">Save key</button><button id="${name}-test">Test</button><button class="danger right" id="${name}-clear">Clear saved key</button></div><small>Test uses the entered or current key for one search and may consume credits.</small>`;
+      $("providers").append(box);
+      for (const action of ["test", "save", "clear"])
+        $(name + "-" + action).onclick = () => {
+          const key = $(name).value.trim();
+          if (action === "save" && !key)
+            return say("Enter a new key first.", true);
+          if (
+            action === "clear" &&
+            !confirm(
+              "Remove the saved " +
+                label +
+                " key? An environment key, if present, becomes active.",
+            )
+          )
+            return;
+          send({
+            action,
+            provider: name,
+            key: action === "clear" ? undefined : key,
+          });
+        };
+    }
+    $("prefs").onsubmit = (e) => {
+      e.preventDefault();
+      send({
+        action: "settings",
+        default: $("default").value,
+        limit: Number($("limit").value),
+        allow: $("allow").checked,
+      });
+    };
+    if (!window.isSecureContext) {
+      $("login").hidden = true;
+      say("Use HTTPS or open this page through a localhost tunnel.", true);
+    }
+  </script>
+</html>
