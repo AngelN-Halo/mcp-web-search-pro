@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import json
 from collections import Counter
 
@@ -135,12 +137,12 @@ def test_blank_headers_and_equal_rotation(route):
     assert Counter(results) == {"exa": 2, "tavily": 2, "searxng": 2}
 
 
-def test_news_and_safe_search(route):
+def test_legacy_topic_and_safe_search(route):
     state, calls, _, seen, search = route
     state.update(exa="a", tavily="b")
     for name in ("exa", "tavily"):
         search("release", provider=name, topic="news", time_range="week")
-    assert json.loads(seen[0].content)["category"] == "news"
+    assert "category" not in json.loads(seen[0].content)
     assert "startPublishedDate" in json.loads(seen[0].content)
     assert json.loads(seen[1].content)["time_range"] == "week"
     assert (
@@ -201,3 +203,102 @@ def test_empty_result_no_invention(route):
         and result["answer"] is None
         and result["meta"]["backend"] is None
     )
+
+
+def test_local_clock(monkeypatch):
+    monkeypatch.setenv("SEARCH_TIMEZONE", "America/Chicago")
+    tools = asyncio.run(server.list_tools())
+    assert "get_current_datetime" in [t.name for t in tools]
+    now = json.loads(asyncio.run(server.call_tool("get_current_datetime", {}))[0].text)
+    assert (
+        now["current_date"]
+        == datetime.now(ZoneInfo("America/Chicago")).date().isoformat()
+    )
+
+
+def test_fresh(monkeypatch):
+    seen = []
+
+    async def retrieve(queries, *args, **kw):
+        seen.extend(queries)
+        return [], []
+
+    monkeypatch.setattr(server, "_retrieve_candidates", retrieve)
+    result = json.loads(
+        asyncio.run(
+            server.call_tool("web_search", {"query": "latest iOS version 2024 iOS 18"})
+        )[0].text
+    )
+    assert len(seen) == 2 and "2024" not in seen[1] and "18" not in seen[1]
+    assert result["search_context"]["freshness_requested"]
+    for q in [
+        "latest iOS version as of 2024",
+        "latest iOS version in 2024",
+        "history of iOS 18",
+        "latest iOS 18 security update",
+    ]:
+        assert not server._companion(q)
+
+
+def test_no_categories(monkeypatch):
+    monkeypatch.setattr(server, "EXA_API_KEY", "")
+    monkeypatch.setattr(server, "TAVILY_API_KEY", "")
+    monkeypatch.delenv("VAULT_KEY", raising=False)
+    tools = asyncio.run(server.list_tools())
+    for tool in tools:
+        if tool.name in ("web_search", "web_research"):
+            assert "topic" not in tool.inputSchema["properties"]
+    seen = []
+
+    async def capture(query, page, topic, *args):
+        seen.append(topic)
+        return []
+
+    monkeypatch.setattr(server, "_searx_page", capture)
+    for name in ("web_search", "web_research"):
+        seen.clear()
+        result = asyncio.run(
+            server.call_tool(
+                name, dict(query="test " + name, topic="it", search_depth="basic")
+            )
+        )
+        assert seen == ["general"]
+        assert "topic" not in json.loads(result[0].text)
+
+
+def test_same_request_id_isolated(monkeypatch):
+    from starlette.testclient import TestClient
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    monkeypatch.setattr(server, "MCP_API_KEY", "test-local")
+    monkeypatch.setattr(server, "RERANKER_PRELOAD", False)
+    started = threading.Event()
+
+    async def slow(args):
+        started.set()
+        await asyncio.sleep(0.2)
+        return server._json_content({"ok": True})
+
+    monkeypatch.setattr(server, "_handle_search", slow)
+    with TestClient(server.McpApp()) as client:
+
+        def request(method, params):
+            return client.post(
+                "/mcp",
+                headers={
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": "Bearer test-local",
+                },
+                json=dict(jsonrpc="2.0", id=1, method=method, params=params),
+            ).json()["result"]
+
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(
+                request,
+                "tools/call",
+                dict(name="web_search", arguments={"query": "hello"}),
+            )
+            assert started.wait(2)
+            assert len(request("tools/list", {})["tools"]) >= 9
+            assert json.loads(first.result()["content"][0]["text"])["ok"]

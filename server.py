@@ -25,6 +25,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any
 
 import httpx
@@ -866,7 +867,7 @@ _web_turns = {mode: itertools.count() for mode in pv.GENERAL}
 
 def _web_order(mode, state, topic, language, safe_search):
     # Native SearXNG filters must not silently weaken when another API lacks them.
-    if mode == "searxng" or language != "all" or safe_search or topic not in ("general", "news"):
+    if mode == "searxng" or language != "all" or safe_search:
         return ["searxng"]
     paid = [name for name in pv.NAMES if state.get(name)]
     if not paid:
@@ -891,8 +892,6 @@ async def _paid_web_page(name, query, count, advanced, topic, time_range, includ
         headers = {"x-api-key": key}
         data = {"query": query, "type": "auto", "numResults": count,
                 "contents": {"highlights": True}}
-        if topic == "news":
-            data["category"] = "news"
         if time_range:
             days = {"day": 1, "week": 7, "month": 30, "year": 365}[time_range]
             data["startPublishedDate"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
@@ -964,7 +963,7 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
     max_results = max(1, min(int(args.get("max_results", 5)), 20))
     depth = args.get("search_depth", "basic")
     advanced = depth == "advanced"
-    topic = args.get("topic", "general")
+    topic = "general"  # Ignore legacy category hints.
     time_range = args.get("time_range")
     language = args.get("language", "all")
     safe_search = max(0, min(int(args.get("safe_search", 0)), 2))
@@ -976,6 +975,9 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
     chunks_per_source = max(1, min(int(args.get("chunks_per_source", 2)), 3))
     include_answer = bool(args.get("include_answer", False))
     queries = [query]
+    companion = _companion(query) if auto_expand and not time_range else None
+    if companion:
+        queries.append(companion)
     if advanced and auto_expand and not set(_tokenize(query)).intersection({"official", "primary", "site"}):
         queries.append(_expansion_query(query))
     queries.extend(additional_queries)
@@ -993,7 +995,6 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
             "count": count,
             "queries": queries,
             "pages": pages,
-            "topic": topic,
             "time_range": time_range,
             "language": language,
             "safe_search": safe_search,
@@ -1032,6 +1033,12 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
         warnings = cached["warnings"]
         cache_hit = True
     ranked = await _rank_candidates(query, candidates, advanced)
+    if companion:
+        # Reserve one visible slot for the alternative without dropping the original top hit.
+        alternate = next((item for item in ranked if companion in item.get('source_queries', [])), None)
+        if alternate and max_results > 1 and alternate not in ranked[:2]:
+            ranked.remove(alternate)
+            ranked.insert(1, alternate)
     results = ranked[:max_results]
     if include_content:
         enrich_count = min(len(results), 8)
@@ -1046,8 +1053,8 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
         answer, answer_type = await _answer_or_excerpts(query, results, warnings)
     response = {
         "query": query,
+        "search_context": dict(_clock(), freshness_requested=bool(_FRESH.search(query)), companion_query=companion, queries=queries),
         "search_depth": depth,
-        "topic": topic,
         "results": results,
         "answer": answer,
         "meta": {
@@ -1858,7 +1865,7 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
     same_domain_only = bool(args.get("same_domain_only", True))
     include_answer = bool(args.get("include_answer", False))
     search_depth = str(args.get("search_depth", "advanced"))
-    topic = str(args.get("topic", "general"))
+    context = dict(_clock(), freshness_requested=bool(_FRESH.search(query)))
     time_range = args.get("time_range")
     supplied_urls = [str(value).strip() for value in args.get("start_urls", []) if str(value).strip()][:5]
 
@@ -1876,12 +1883,12 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
             "query": query,
             "max_results": max_sources,
             "search_depth": search_depth,
-            "topic": topic,
             "time_range": time_range,
             "include_content": False,
             "include_answer": False,
         })
         search_payload = json.loads(search_response[0].text)
+        context = search_payload.get("search_context", context)
         seed_meta = search_payload.get("meta", {})
         warnings.extend(seed_meta.get("warnings", []))
         for result in search_payload.get("results", []):
@@ -1961,6 +1968,7 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
 
     return _json_content({
         "query": query,
+        "search_context": context,
         "results": pages,
         "answer": answer,
         "meta": {
@@ -2150,9 +2158,37 @@ async def _handle_youtube(args: dict[str, Any]) -> list[TextContent]:
     return _json_content({"video_id": video_id, "content": content[:50000], "truncated": len(content) > 50000})
 
 
+def _clock():
+    now = datetime.now(ZoneInfo(os.getenv('SEARCH_TIMEZONE') or 'UTC'))
+    return dict(current_date=now.date().isoformat(), day_of_week=now.strftime('%A'),
+                current_year=now.year, timezone=str(now.tzinfo),
+                local_datetime=now.isoformat(timespec='seconds'), source='system_clock')
+
+
+_FRESH = re.compile(r'\b(latest|current|currently|newest|today|right now|most recent)\b', re.I)
+
+
+def _companion(query):
+    if not _FRESH.search(query) or not re.search(r'\b(?:ios|ipados|macos|android|windows|ubuntu|python|chrome|firefox)\b', query, re.I):
+        return None
+    if re.search(r'\b(?:as of|in|from|before|after|during|for|since|history|historical|beta|security|patch|lts)\b|[":/]', query, re.I):
+        return None
+    years = re.findall(r'\b20\d\d\b', query)
+    if len(years) != 1 or int(years[0]) >= _clock()['current_year']:
+        return None
+    base = re.sub(r'\b20\d\d\b', '', query)
+    base = re.sub(r'\b(ios|ipados|macos|android|windows|ubuntu|python|chrome|firefox)\s+v?\d+(?:\.\d+)*\b', r'\1', base, flags=re.I)
+    return ' '.join(base.split()) + ' official stable release'
+
+
 @server.list_tools()
 async def list_tools() -> list[Tool]:
+    guidance = (f"Server date at tool discovery: {_clock()['current_date']} ({_clock()['timezone']}). "
+                "For latest/current questions use get_current_datetime, then search without guessed dates or version numbers. Verify official release notes. ")
     tools = [
+        Tool(name='get_current_datetime',
+             description='Read the live server clock and timezone for today, now, or latest questions. No web request needed.',
+             inputSchema={'type':'object', 'properties':{}, 'additionalProperties':False}),
         Tool(
             name="property_search",
             description=(
@@ -2238,7 +2274,6 @@ async def list_tools() -> list[Tool]:
                     "query": {"type": "string", "minLength": 1},
                     "max_results": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5},
                     "search_depth": {"type": "string", "enum": ["basic", "advanced"], "default": "basic"},
-                    "topic": {"type": "string", "enum": ["general", "news", "it", "science"], "default": "general"},
                     "time_range": {"type": "string", "enum": ["day", "week", "month", "year"]},
                     "language": {"type": "string", "default": "all"},
                     "safe_search": {"type": "integer", "minimum": 0, "maximum": 2, "default": 0},
@@ -2305,7 +2340,6 @@ async def list_tools() -> list[Tool]:
                         "description": "Render every attempted page with Chromium; slower and more resource intensive",
                     },
                     "search_depth": {"type": "string", "enum": ["basic", "advanced"], "default": "advanced"},
-                    "topic": {"type": "string", "enum": ["general", "news", "it", "science"], "default": "general"},
                     "time_range": {"type": "string", "enum": ["day", "week", "month", "year"]},
                     "timeout": {"type": "integer", "minimum": 5, "maximum": 90, "default": 30},
                     "include_answer": {
@@ -2413,6 +2447,7 @@ async def list_tools() -> list[Tool]:
 
     for tool in tools:
         if tool.name in {"web_search", "web_research"}:
+            tool.description = guidance + (tool.description or "")
             tool.inputSchema["properties"]["provider"] = {
                 "type": "string", "enum": list(pv.GENERAL),
                 "description": "Omit for server default. auto rotates paid providers before SearXNG; balanced includes SearXNG in rotation; free_first tries SearXNG first; searxng never uses paid providers; exa/tavily set a preference, not a restriction.",
@@ -2421,7 +2456,7 @@ async def list_tools() -> list[Tool]:
         tool.annotations = ToolAnnotations(
             readOnlyHint=not renders, destructiveHint=False,
             idempotentHint=not renders and tool.name != "property_search",
-            openWorldHint=True,
+            openWorldHint=tool.name != "get_current_datetime",
         )
     return tools
 
@@ -2429,6 +2464,8 @@ async def list_tools() -> list[Tool]:
 @server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     try:
+        if name == "get_current_datetime":
+            return _json_content(_clock())
         if name in {"property_search", "web_search", "web_research"}:
             try:
                 request = server.request_context.request
@@ -2543,27 +2580,19 @@ class McpApp:
 
     async def _lifespan(self, receive: Any, send: Any) -> None:
         import anyio
-        from mcp.server.streamable_http import StreamableHTTPServerTransport
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
         startup_event = await receive()
         if startup_event.get("type") != "lifespan.startup":
             await send({"type": "lifespan.startup.failed", "message": "Expected lifespan.startup"})
             return
-        self.transport = StreamableHTTPServerTransport(mcp_session_id=None, is_json_response_enabled=True)
-        async with self.transport.connect() as streams:
+        # Independent clients commonly reuse JSON-RPC id 1. Never share response streams.
+        self.transport = StreamableHTTPSessionManager(app=server, json_response=True, stateless=True)
+        async with self.transport.run():
             async with anyio.create_task_group() as task_group:
-                async def run_stateless() -> None:
-                    await server.run(
-                        streams[0],
-                        streams[1],
-                        server.create_initialization_options(),
-                        stateless=True,
-                    )
-
                 async def preload_reranker() -> None:
                     await asyncio.to_thread(_get_reranker)
 
-                task_group.start_soon(run_stateless)
                 if RERANKER_PRELOAD and RERANKER_ENABLED:
                     task_group.start_soon(preload_reranker)
                 await send({"type": "lifespan.startup.complete"})
