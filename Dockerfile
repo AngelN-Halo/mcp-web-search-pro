@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
 
 RUN mkdir -p /home/app/settings && chown app:app /home/app/settings && chmod 700 /home/app/settings
 COPY --chown=app:app server.py providers.py admin.html ./
-COPY --chown=app:app tests/test_providers.py ./tests/test_providers.py
+COPY --chown=app:app tests/test_general.py tests/test_providers.py ./tests/
 COPY --chown=app:app tests/test_server.py ./tests/test_server.py
 
 USER app

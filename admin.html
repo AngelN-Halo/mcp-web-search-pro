@@ -245,13 +245,23 @@
     <div id="panel" hidden>
       <h1>Search providers</h1>
       <p>
-        Exa and Tavily power property searches. General web searches use SearXNG
-        without a paid key.
+        Web search, research and property search share these keys. With no keys,
+        searches still run through SearXNG.
       </p>
       <div id="providers"></div>
       <form id="prefs">
         <h2>Request settings</h2>
         <p>Changes apply to new requests without a restart.</p>
+        <label for="general">Web search &amp; research</label>
+        <select id="general">
+          <option value="auto">Automatic · alternate Exa and Tavily first</option>
+          <option value="balanced">Balanced · rotate all available providers</option>
+          <option value="free_first">Free first · try SearXNG before paid providers</option>
+          <option value="searxng">SearXNG only · never spend credits on this search</option>
+          <option value="exa">Prefer Exa</option>
+          <option value="tavily">Prefer Tavily</option>
+        </select>
+        <p><small>New searches try one provider at a time. Missing keys are skipped. If a provider fails or has no usable results, the next available provider is tried. Clients can override this default.</small></p>
         <div class="row">
           <div class="wide">
             <label for="default">Property search default</label
@@ -332,6 +342,7 @@
       }
       if (preferences) {
         $("allow").checked = state.allow;
+        $("general").value = state.general;
         $("default").value = state.default;
         $("limit").value = state.limit;
       }
@@ -419,6 +430,7 @@
       e.preventDefault();
       send({
         action: "settings",
+        general: $("general").value,
         default: $("default").value,
         limit: Number($("limit").value),
         allow: $("allow").checked,

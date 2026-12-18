@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse
 
 NAMES = ("exa", "tavily")
+GENERAL = ("auto", "balanced", "free_first", "searxng", "exa", "tavily")
 current = ContextVar("provider_settings", default=None)
 _salt = secrets.token_bytes(32)
 
@@ -59,6 +60,7 @@ def validate(value):
 
 def resolve(headers, defaults):
     result = dict(defaults, allow=True, limit=0)
+    result.setdefault("general", "auto")
     sources = {k: "Environment" if defaults[k] else "Not configured" for k in NAMES}
     if configured():
         with store() as db:
@@ -73,7 +75,7 @@ def resolve(headers, defaults):
                     sources[name] = "Saved"
     for name in NAMES:
         header = "x-" + name + "-api-key"
-        if header in headers:
+        if headers.get(header, "").strip():
             if not result["allow"]:
                 raise ValueError("Client keys disabled")
             result[name] = validate(headers[header])
@@ -113,7 +115,7 @@ def status(defaults):
     return dict(
         state["sources"],
         calls=calls,
-        **{k: state[k] for k in ("allow", "limit", "default")},
+        **{k: state[k] for k in ("allow", "limit", "default", "general")},
     )
 
 
@@ -141,17 +143,19 @@ async def update(req, defaults):
     if not isinstance(data, dict):
         raise TypeError()
     # Verify decryption before replacing any stored value.
-    resolve({}, defaults)
+    previous = resolve({}, defaults)
     action, name = data.get("action"), data.get("provider")
     if action == "settings":
         name = "settings"
         value = {
             "allow": data.get("allow"),
             "default": data.get("default"),
+            "general": data.get("general", previous["general"]),
             "limit": data.get("limit", 0),
         }
         if (
             not isinstance(value["allow"], bool)
+            or value["general"] not in GENERAL
             or value["default"] not in ("auto", "exa", "tavily", "searxng")
             or type(value["limit"]) is not int
             or not 0 <= value["limit"] <= 1000000
