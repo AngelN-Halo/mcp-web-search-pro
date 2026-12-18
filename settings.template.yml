@@ -1,0 +1,10 @@
+use_default_settings: true
+search:
+  formats: [html, json]
+server:
+  limiter: false
+  image_proxy: false
+  secret_key: "__GENERATE_LOCALLY__"
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 15.0

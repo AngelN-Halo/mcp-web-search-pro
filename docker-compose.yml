@@ -1,18 +1,41 @@
 services:
-  mcp-web-search-pro:
-    build: .
-    image: mcp-web-search-pro:latest
-    container_name: mcp-web-search-pro
-    ports:
-      - "8082:8082"
+  searxng:
+    image: searxng/searxng@sha256:c56574672d8a6564fa94ce4ee85e613822411bdf161bb74bcd3338561072af5a
     restart: unless-stopped
     environment:
-      - PYTHONUNBUFFERED=1
-    # IPC + shared memory avoid Chromium sandbox crashes in containers
-    shm_size: "1gb"
-    # 1 worker by default — the to_thread fix already gives concurrent non-JS tool
-    # handling within one worker. Raise to 2 only if you need more concurrent JS
-    # renders (each worker can spawn Chromium, raising memory use under load).
-    command: ["python", "server.py", "--sse", "--host", "0.0.0.0", "--port", "8082", "--workers", "1"]
-    # To enable request logging instead, use this command and add "--verbose" at the end:
-    # command: ["python", "server.py", "--sse", "--host", "0.0.0.0", "--port", "8082", "--workers", "1", "--verbose"]
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - type: bind
+        source: ./searxng
+        target: /etc/searxng
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+  search:
+    build: .
+    restart: unless-stopped
+    shm_size: 1gb
+    depends_on:
+      searxng:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8083}:8083"
+    environment:
+      SEARXNG_URL: http://searxng:8080
+      MCP_API_KEY: ${MCP_API_KEY:?Generate a private .env first}
+      PROPERTY_SEARCH_PROVIDER: ${PROPERTY_SEARCH_PROVIDER:-auto}
+      EXA_API_KEY: ${EXA_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      RERANKER_ENABLED: ${RERANKER_ENABLED:-false}
+      RERANKER_PRELOAD: 'false'
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    volumes:
+      - cache:/home/app/.cache
+volumes:
+  cache:
