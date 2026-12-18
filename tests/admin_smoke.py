@@ -24,6 +24,7 @@ with sync_playwright() as engine:
         page.wait_for_selector("#" + provider + "-save:enabled")
         page.wait_for_selector("#" + provider + '-source:has-text("Saved")')
         assert not page.input_value("#" + provider)
+    page.select_option("#general", "balanced")
     page.select_option("#default", "tavily")
     page.fill("#limit", "10")
     page.uncheck("#allow")
@@ -34,6 +35,7 @@ with sync_playwright() as engine:
     page.fill("#token", os.environ["ADMIN_TOKEN"])
     page.click("#login button")
     page.wait_for_selector("#panel")
+    assert page.input_value("#general") == "balanced"
     assert page.input_value("#default") == "tavily"
     assert page.input_value("#limit") == "10"
     assert not page.is_checked("#allow")

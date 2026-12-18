@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
 
 import httpx
@@ -64,8 +64,8 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").rstrip("/")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "")
 PROPERTY_SEARCH_PROVIDER = os.getenv("PROPERTY_SEARCH_PROVIDER", "auto").lower()
-EXA_API_KEY = os.getenv("EXA_API_KEY", "")
-TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
+EXA_API_KEY = os.getenv("EXA_API_KEY", "").strip()
+TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 PROPERTY_PROVIDER_TIMEOUT = float(os.getenv("PROPERTY_PROVIDER_TIMEOUT", "30"))
 
 BROWSER_HEADERS = {
@@ -684,11 +684,17 @@ async def _retrieve_candidates(
     include_domains: list[str],
     exclude_domains: list[str],
     max_candidates: int = MAX_SEARCH_CANDIDATES,
+    *, provider: str = 'searxng', count: int = 5,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     tasks = []
     task_meta = []
     for source_query in queries:
         prepared = _search_query_with_domains(source_query, include_domains, exclude_domains)
+        if provider != 'searxng':
+            tasks.append(_paid_web_page(provider, source_query, count, pages > 1, topic,
+                                        time_range, include_domains, exclude_domains))
+            task_meta.append((source_query, 1))
+            continue
         for page in range(1, pages + 1):
             tasks.append(_searx_page(prepared, page, topic, time_range, language, safe_search))
             task_meta.append((source_query, page))
@@ -698,13 +704,21 @@ async def _retrieve_candidates(
     global_rank = 0
     for (source_query, page), response in zip(task_meta, responses):
         if isinstance(response, Exception):
-            warnings.append(f"SearXNG query '{source_query}' page {page} failed: {type(response).__name__}")
+            warnings.append(f"{provider} page {page} failed: {type(response).__name__}")
             continue
         for page_rank, raw in enumerate(response, 1):
-            url = raw.get("url") or ""
-            if not url.startswith(("http://", "https://")):
+            if not isinstance(raw, dict):
                 continue
-            host = (urllib.parse.urlsplit(url).hostname or "").lower()
+            url = raw.get("url")
+            if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+                continue
+            try:
+                parsed = urllib.parse.urlsplit(url)
+                host = (parsed.hostname or "").lower()
+                if not host or parsed.username is not None or parsed.port == 0:
+                    continue
+            except ValueError:
+                continue
             if include_domains and not _domain_matches(host, include_domains):
                 continue
             if exclude_domains and _domain_matches(host, exclude_domains):
@@ -847,6 +861,101 @@ async def _synthesize_answer(query: str, results: list[dict[str, Any]]) -> str:
         return payload["choices"][0]["message"]["content"]
 
 
+_web_turns = {mode: itertools.count() for mode in pv.GENERAL}
+
+
+def _web_order(mode, state, topic, language, safe_search):
+    # Native SearXNG filters must not silently weaken when another API lacks them.
+    if mode == "searxng" or language != "all" or safe_search or topic not in ("general", "news"):
+        return ["searxng"]
+    paid = [name for name in pv.NAMES if state.get(name)]
+    if not paid:
+        return ["searxng"]
+    if mode in pv.NAMES:
+        return sorted(paid, key=lambda name: name != mode) + ["searxng"]
+    pool = paid + ["searxng"] if mode == "balanced" else paid
+    if len(pool) > 1:
+        start = next(_web_turns[mode]) % len(pool)
+        pool = pool[start:] + pool[:start]
+    if mode == "balanced":
+        return pool
+    return ["searxng"] + pool if mode == "free_first" else pool + ["searxng"]
+
+
+async def _paid_web_page(name, query, count, advanced, topic, time_range, include, exclude):
+    key = _credentials()[name]
+    if not key:
+        raise ValueError("Missing credential")
+    if name == "exa":
+        url = "https://api.exa.ai/search"
+        headers = {"x-api-key": key}
+        data = {"query": query, "type": "auto", "numResults": count,
+                "contents": {"highlights": True}}
+        if topic == "news":
+            data["category"] = "news"
+        if time_range:
+            days = {"day": 1, "week": 7, "month": 30, "year": 365}[time_range]
+            data["startPublishedDate"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        if include:
+            data["includeDomains"] = include
+        elif exclude:
+            data["excludeDomains"] = exclude
+    else:
+        url = "https://api.tavily.com/search"
+        headers = {"Authorization": f"Bearer {key}"}
+        data = {"query": query, "topic": topic, "max_results": count,
+                "search_depth": "advanced" if advanced else "basic",
+                "include_answer": False, "include_published_date": True}
+        if time_range:
+            data.update(time_range=time_range, filter_by_published_date=True)
+        if include:
+            data["include_domains"] = include
+        if exclude:
+            data["exclude_domains"] = exclude
+    pv.reserve(name)
+    async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT, trust_env=False, follow_redirects=False) as client:
+        response = await client.post(url, headers=headers, json=data)
+        response.raise_for_status()
+        rows = response.json().get("results") or []
+    results = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        highlights = row.get("highlights") or []
+        content = " ".join(h for h in highlights if isinstance(h, str)) if name == "exa" else row.get("content")
+        text = str(content or row.get("text") or "").strip()
+        title = str(row.get("title") or "").strip()
+        if not (title or text):
+            continue
+        results.append({"url": row.get("url"), "title": title, "content": text[:4000],
+                        "engines": [name], "publishedDate": row.get("publishedDate") or row.get("published_date")})
+    return results
+
+
+async def _answer_or_excerpts(query, results, warnings):
+    if not results:
+        return None, None
+    if LLM_BASE_URL and LLM_MODEL:
+        try:
+            answer = await _synthesize_answer(query, results)
+            if answer and answer.strip():
+                return answer, "synthesized"
+        except Exception as exc:
+            warnings.append(f"Answer synthesis failed: {type(exc).__name__}")
+    excerpts = []
+    for i, result in enumerate(results, 1):
+        passages = result.get("highlights") or []
+        text = (passages[0].get("text") if passages else None) or result.get("snippet") or result.get("description")
+        if text:
+            excerpts.append(f"[{i}] {str(text).strip()[:420]}")
+        if len(excerpts) == 3:
+            break
+    if excerpts:
+        return "Source excerpts (not a generated answer):\n" + "\n".join(excerpts), "extractive"
+    warnings.append("No source text available for an answer.")
+    return None, None
+
+
 async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
     started = time.perf_counter()
     query = str(args["query"]).strip()
@@ -872,8 +981,16 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
     queries.extend(additional_queries)
     queries = list(dict.fromkeys(queries))
     pages = 2 if advanced else 1
+    state = _credentials()
+    mode = str(args.get("provider", state.get("general", "auto"))).strip().lower()
+    if mode not in pv.GENERAL:
+        raise ValueError("Unknown general search provider")
+    count = min(20, max_results * (2 if advanced else 1))
     cache_key = json.dumps(
         {
+            "provider": mode,
+            "partition": pv.partition(state),
+            "count": count,
             "queries": queries,
             "pages": pages,
             "topic": topic,
@@ -887,20 +1004,31 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
     )
     cached = await search_cache.get(cache_key)
     if cached is None:
-        candidates, warnings = await _retrieve_candidates(
-            queries,
-            pages,
-            topic,
-            time_range,
-            language,
-            safe_search,
-            include_domains,
-            exclude_domains,
-        )
-        await search_cache.set(cache_key, {"candidates": candidates, "warnings": warnings})
+        candidates, warnings, attempted = [], [], []
+        backend = None
+        order = _web_order(mode, state, topic, language, safe_search)
+        for name in order:
+            attempted.append(name)
+            try:
+                candidates, notes = await _retrieve_candidates(
+                    queries, pages, topic, time_range, language, safe_search,
+                    include_domains, exclude_domains, provider=name, count=count,
+                )
+                warnings.extend(notes)
+            except Exception as exc:
+                warnings.append(f"{name} failed: {type(exc).__name__}")
+                continue
+            if candidates:
+                backend = name
+                break
+            warnings.append(f"{name} returned no usable results")
+        if candidates:
+            await search_cache.set(cache_key, {"candidates": candidates, "warnings": warnings,
+                                               "backend": backend, "attempted": attempted})
         cache_hit = False
     else:
         candidates = cached["candidates"]
+        backend, attempted = cached["backend"], cached["attempted"]
         warnings = cached["warnings"]
         cache_hit = True
     ranked = await _rank_candidates(query, candidates, advanced)
@@ -909,16 +1037,13 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
         enrich_count = min(len(results), 8)
         enriched = await asyncio.gather(*[_enrich_search_result(item, query, chunks_per_source) for item in results[:enrich_count]])
         results = enriched + results[enrich_count:]
-    answer = None
+    answer, answer_type = None, None
     if include_answer:
-        try:
-            if not include_content:
-                enrich_count = min(len(results), 8)
-                enriched = await asyncio.gather(*[_enrich_search_result(item, query, chunks_per_source) for item in results[:enrich_count]])
-                results = enriched + results[enrich_count:]
-            answer = await _synthesize_answer(query, results)
-        except Exception as exc:
-            warnings.append(f"Answer synthesis failed: {type(exc).__name__}: {exc}")
+        if not include_content:
+            enrich_count = min(len(results), 8)
+            enriched = await asyncio.gather(*[_enrich_search_result(item, query, chunks_per_source) for item in results[:enrich_count]])
+            results = enriched + results[enrich_count:]
+        answer, answer_type = await _answer_or_excerpts(query, results, warnings)
     response = {
         "query": query,
         "search_depth": depth,
@@ -926,7 +1051,10 @@ async def _handle_search(args: dict[str, Any]) -> list[TextContent]:
         "results": results,
         "answer": answer,
         "meta": {
-            "backend": "searxng",
+            "backend": backend,
+            "provider_requested": mode,
+            "attempted": attempted,
+            "answer_type": answer_type,
             "candidate_count": len(candidates),
             "result_count": len(results),
             "cache_hit": cache_hit,
@@ -1206,7 +1334,8 @@ def _merge_property_candidates(candidates: list[dict[str, Any]]) -> list[dict[st
 
 
 def _defaults():
-    return {'exa': EXA_API_KEY, 'tavily': TAVILY_API_KEY, 'default': PROPERTY_SEARCH_PROVIDER}
+    return {'exa': EXA_API_KEY, 'tavily': TAVILY_API_KEY, 'default': PROPERTY_SEARCH_PROVIDER,
+            'general': os.getenv('GENERAL_SEARCH_PROVIDER', 'auto').strip().lower()}
 
 
 def _credentials():
@@ -1740,8 +1869,10 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
         if _dedupe_key(normalized) not in {_dedupe_key(existing) for existing in seed_urls}:
             seed_urls.append(normalized)
 
+    seed_meta = {}
     try:
         search_response = await _handle_search({
+            **({"provider": args["provider"]} if "provider" in args else {}),
             "query": query,
             "max_results": max_sources,
             "search_depth": search_depth,
@@ -1751,7 +1882,8 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
             "include_answer": False,
         })
         search_payload = json.loads(search_response[0].text)
-        warnings.extend(search_payload.get("meta", {}).get("warnings", []))
+        seed_meta = search_payload.get("meta", {})
+        warnings.extend(seed_meta.get("warnings", []))
         for result in search_payload.get("results", []):
             url = result.get("url")
             if url and _dedupe_key(url) not in {_dedupe_key(existing) for existing in seed_urls}:
@@ -1819,12 +1951,9 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
             failures.append({"url": url, "error": f"{type(exc).__name__}: {exc}"})
 
     pages.sort(key=lambda page: page["score"], reverse=True)
-    answer = None
+    answer, answer_type = None, None
     if include_answer and pages:
-        try:
-            answer = await _synthesize_answer(query, pages[:10])
-        except Exception as exc:
-            warnings.append(f"Answer synthesis failed: {type(exc).__name__}: {exc}")
+        answer, answer_type = await _answer_or_excerpts(query, pages[:10], warnings)
     if queue and attempted >= max_pages:
         warnings.append(f"Crawl stopped at the configured {max_pages}-page attempt limit")
     if not pages:
@@ -1836,6 +1965,10 @@ async def _handle_research(args: dict[str, Any]) -> list[TextContent]:
         "answer": answer,
         "meta": {
             "strategy": "bounded_breadth_first",
+            "backend": seed_meta.get("backend"),
+            "attempted": seed_meta.get("attempted", []),
+            "cache_hit": seed_meta.get("cache_hit", False),
+            "answer_type": answer_type,
             "seed_count": len(seed_urls),
             "pages_attempted": attempted,
             "pages_crawled": len(pages),
@@ -2095,9 +2228,9 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="web_search",
             description=(
-                "Search the web through private multi-engine SearXNG retrieval. Basic mode is fast lexical/RRF search; "
+                "Search the web via configured providers with SearXNG fallback. Basic mode is fast lexical/RRF search; "
                 "advanced mode gathers more candidates and applies semantic reranking. Can fetch query-relevant passages "
-                "and optionally synthesize a cited answer when an LLM is configured."
+                "and optionally return a cited answer or labeled excerpts without an LLM."
             ),
             inputSchema={
                 "type": "object",
@@ -2279,6 +2412,11 @@ async def list_tools() -> list[Tool]:
 
 
     for tool in tools:
+        if tool.name in {"web_search", "web_research"}:
+            tool.inputSchema["properties"]["provider"] = {
+                "type": "string", "enum": list(pv.GENERAL),
+                "description": "Omit for server default. auto rotates paid providers before SearXNG; balanced includes SearXNG in rotation; free_first tries SearXNG first; searxng never uses paid providers; exa/tavily set a preference, not a restriction.",
+            }
         renders = tool.name in {"web_fetch_js", "web_extract", "web_research", "extract_authorized_article"}
         tool.annotations = ToolAnnotations(
             readOnlyHint=not renders, destructiveHint=False,
@@ -2291,7 +2429,7 @@ async def list_tools() -> list[Tool]:
 @server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     try:
-        if name == "property_search":
+        if name in {"property_search", "web_search", "web_research"}:
             try:
                 request = server.request_context.request
             except LookupError:
@@ -2302,15 +2440,13 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
                 return _json_content({'error':'Provider settings unavailable or client headers rejected.'})
             token = pv.current.set(state)
             try:
-                return await _handle_property_search(arguments)
+                handler = {"property_search": _handle_property_search,
+                           "web_search": _handle_search, "web_research": _handle_research}[name]
+                return await handler(arguments)
             finally:
                 pv.current.reset(token)
-        if name == "web_search":
-            return await _handle_search(arguments)
         if name == "web_extract":
             return await _handle_extract(arguments)
-        if name == "web_research":
-            return await _handle_research(arguments)
         if name == "web_fetch":
             return await _handle_fetch(arguments)
         if name == "web_fetch_js":
