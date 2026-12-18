@@ -36,7 +36,13 @@ Test discovery with `tools/list`, then call `web_search` with `{"query":"Apache 
 
 ### Browser compatibility
 
-The default Docker security profile on some hosts prevents Chromium from starting its sandbox. In that case use `web_fetch` or leave `render_js` off. For rendering, run the service as an unprivileged user in a sandbox-compatible environment. The server deliberately does not fall back to an unsandboxed browser.
+Compose uses Playwright's [1.60.0 seccomp profile](https://github.com/microsoft/playwright/blob/v1.60.0/utils/docker/seccomp_profile.json) for the search container only. The unmodified profile in `security/` is distributed under the accompanying Apache 2.0 license. It allows the namespace operations Chromium needs to start its own sandbox. Review this profile when upgrading Playwright. Test the actual application renderer without external network requests after building:
+
+```sh
+docker compose run --rm --no-deps -T search python - < tests/browser_smoke.py
+```
+
+Some host security policies can still prevent Chromium from starting its sandbox. In that case use `web_fetch` or leave `render_js` off. For rendering, run the service as an unprivileged user in a sandbox-compatible environment. The server deliberately does not fall back to an unsandboxed browser.
 
 ## Configuration and data flow
 

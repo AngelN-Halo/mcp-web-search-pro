@@ -19,6 +19,9 @@ services:
     build: .
     restart: unless-stopped
     shm_size: 1gb
+    init: true
+    security_opt:
+      - seccomp=./security/seccomp_profile.json
     depends_on:
       searxng:
         condition: service_healthy

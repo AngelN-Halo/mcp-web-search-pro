@@ -16,3 +16,12 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -q
+
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 init_config.py
+      - run: docker compose build search
+      - run: docker compose run --rm --no-deps -T search python - < tests/browser_smoke.py
