@@ -25,3 +25,9 @@ build/
 
 # Local Docker overrides
 docker-compose.override.yml
+*.bak*
+*.pem
+*.key
+searxng/
+WORKLOG.md
+compose.override.*
