@@ -26,6 +26,7 @@ Test discovery with `tools/list`, then call `web_search` with `{"query":"Apache 
 | --- | --- |
 | `web_search` | Search, rank and deduplicate results. Choose `basic` or `advanced` depth. |
 | `web_extract` | Extract content from several URLs. |
+| `get_current_datetime` | Read the server clock and timezone without a web request. |
 | `web_research` | Combine search, extraction and bounded same-site discovery. |
 | `web_fetch` | Read a public web page or PDF. |
 | `web_fetch_js` | Render with sandboxed Chromium on hosts supporting browser sandboxing. Use the final URL; redirects, WebSockets and non-GET requests are blocked in the browser. |
@@ -58,7 +59,9 @@ Some host security policies can still prevent Chromium from starting its sandbox
 
 Missing keys are skipped. With no effective paid keys every mode uses SearXNG. Blank headers are ignored; saved and environment keys can still apply. Quota exhaustion, errors and empty or fully filtered results trigger fallback. The first usable batch wins. Rotation is per process, not a global quota scheduler. A cache hit reports the original backend and attempts without advancing rotation. Empty batches are not cached. `meta.backend`, `meta.attempted` and `meta.cache_hit` explain routing.
 
-A paid provider gets one request per query variant, not per SearXNG page. Advanced mode can generate an additional query and clients can supply extra queries, so one tool call can consume multiple credits. Language restrictions, nonzero SafeSearch, IT and science topics use SearXNG only to preserve filters. News and date limits are passed to the provider; date semantics vary across providers.
+A paid provider gets one request per query variant, not per SearXNG page. Advanced mode can generate an additional query and clients can supply extra queries, so one tool call can consume multiple credits. Language restrictions and nonzero SafeSearch use SearXNG only to preserve filters. Date semantics vary across providers.
+
+Search and research now use general web discovery. Legacy `topic` hints are ignored. Refresh cached client tool lists after upgrading. `SEARCH_TIMEZONE` accepts an IANA timezone (default `UTC`). Discovery dates are snapshots; `get_current_datetime` and `search_context` supply live clock information even on cache hits. For some software freshness questions containing an older year, an additional neutral query can incur an extra request. The original query remains visible. Use `auto_expand: false` in `web_search` to disable generated queries, or supply a `time_range` to suppress the freshness companion. HTTP requests have isolated response streams even when clients reuse JSON-RPC IDs.
 
 Example: `{"query":"Apache Solr reference guide","provider":"balanced","include_answer":true}`. With `include_answer`, a configured LLM can synthesize an answer. If synthesis is unavailable the tools return labeled source excerpts with result numbers when text is available. If no evidence is available, `answer` stays null. Check `meta.answer_type` for `synthesized`, `extractive` or null. Search API keys are not LLM credentials.
 

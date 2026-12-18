@@ -434,10 +434,10 @@ def test_property_bad_square_footage_does_not_abort_search():
 
 def test_discovery_metadata():
     tools = asyncio.run(server.list_tools())
-    assert len({t.name for t in tools}) == 9
+    assert len({t.name for t in tools}) == 10
     for tool in tools:
         hints = tool.annotations
-        assert hints.openWorldHint and hints.destructiveHint is False
+        assert hints.openWorldHint == (tool.name != "get_current_datetime") and hints.destructiveHint is False
         assert hints.readOnlyHint == (tool.name not in {'web_fetch_js', 'web_extract', 'web_research', 'extract_authorized_article'})
 
 
